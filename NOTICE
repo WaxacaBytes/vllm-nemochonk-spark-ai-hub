@@ -1,0 +1,28 @@
+vllm-nemochonk-spark-ai-hub
+Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview) vLLM engine image for Spark AI Hub (DGX Spark, GB10 sm_121).
+
+This repository's own files (Dockerfile, CI workflow, README, NOTICE) are licensed under the Apache License,
+Version 2.0 (see LICENSE).
+
+It builds on third-party work that keeps its own license:
+
+Mistral5-NemoChonk-Nano-DGX-Spark
+  https://github.com/tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark (commit 340d87d68cd44bc9f7c4ee44d89de993028b1b9a)
+  Copyright 2026 Tech2wild. Apache License, Version 2.0. Its files are in tonyd2wild/, unchanged, with its
+  LICENSE and NOTICE.
+
+Mistral5-NemoChonk-Preview (Mistral's vLLM fork)
+  https://github.com/mistral/Mistral5-NemoChonk-Preview (commit 16916ca8d880553d3fa46e40715654c1b6d2f2c3)
+  Mistral AI. Apache License, Version 2.0. Cloned at build time and patched with tonyd2wild/patches/all_patches.diff.
+  The precompiled kernels come from vLLM's wheel for commit 5443de9e975463966b139b7d0432f074b3f0cfc2.
+
+vLLM
+  https://github.com/vllm-project/vllm
+  Copyright contributors to the vLLM project. Apache License, Version 2.0.
+
+vllm-omni nightly image (vllm/vllm-omni:nightly-f6e0087788a977e906200deb77e2605f5a9ca5d1)
+  The image's base, under its components' own licenses (PyTorch, FlashInfer, Humming kernels, Triton, CUDA).
+
+Mistral 5 Nano Preview (model weights, not included)
+  https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview
+  Mistral AI, pretrained jointly with NVIDIA. Mistral 5 Ecosystem Open-Weight License (a modified MIT license).
