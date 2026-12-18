@@ -1,0 +1,19 @@
+# The main image of this repo (pinned by digest) plus one patch: patches/weight_edit.diff.
+#
+# It lets the server apply a published low-rank weight edit to the stock checkpoint as it loads
+# (vllm/models/mistral/mistral_large5/nvidia/weight_edit.py): W' = W - B diag(s) B^T W on the dense
+# residual writers of the blocks the edit names. OpenUncensored's refusal edit of Mistral 5 Nano
+# (abliteration_edit.safetensors, 1 MB) then turns mistralai/NemoChonk-Nano-95B-A7B-Preview into their
+# uncensored model without a second 63 GB copy of the weights; their 4-bit experts are Mistral's anyway.
+# Off unless VLLM_ML5_WEIGHT_EDIT names the edit file, so this image serves the stock model unchanged.
+ARG BASE_IMAGE=ghcr.io/waxacabytes/vllm-nemochonk-spark-ai-hub@sha256:2bd2b807778435318b22584f7191e1576e181e96ce7f8f118d3961c920674a6b
+FROM ${BASE_IMAGE}
+
+COPY patches/weight_edit.diff /opt/nemochonk/recipe/
+RUN set -eux; \
+    git -C /opt/nemochonk/src apply /opt/nemochonk/recipe/weight_edit.diff; \
+    git -C /opt/nemochonk/src apply --reverse --check /opt/nemochonk/recipe/weight_edit.diff; \
+    cd /; \
+    PYTHONPATH=/opt/nemochonk/src VLLM_PLUGINS= /opt/nemochonk/venv/bin/python -c "\
+from vllm.models.mistral.mistral_large5.nvidia import weight_edit; \
+assert list(weight_edit.apply([('x', 1)])) == [('x', 1)]; print('weight_edit ok:', weight_edit.ENV)"

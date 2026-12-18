@@ -47,3 +47,17 @@ the model's Hugging Face page.
 Changes to tonyd2wild's files (Apache-2.0 section 4): none. Their runtime install steps are done at build time as described above.
 
 Unofficial. Not affiliated with Mistral AI, NVIDIA, tonyd2wild or the vLLM project.
+
+## Weight-edit image (`340d87d-16916ca-edit1`)
+
+`Dockerfile.edit` adds one patch, `patches/weight_edit.diff`, on top of the main image (pinned by digest), built by
+`.github/workflows/weight-edit-image.yml`. With `VLLM_ML5_WEIGHT_EDIT=/model/abliteration_edit.safetensors` the
+server applies a published low-rank edit to the stock checkpoint as it loads: `W' = W - B diag(s) B^T W` on the dense
+residual writers of the blocks the file names (`B.<block>`, `s.<block>`; block b is the b-th `attention.wo` layer of
+`consolidated.safetensors.index.json`). A block whose edited values would pass the FP8 maximum gets its MXFP8 scale
+doubled. Unset, the image serves the stock model exactly like the main one.
+
+This is how the Hub serves OpenUncensored's NemoChonk-Nano-95B-A7B-Uncensored from Mistral's checkpoint plus their
+1 MB `abliteration_edit.safetensors`. Checked against their published 63 GB checkpoint: the same 72 tensors change,
+all MXFP8 scales are identical, BF16 writers agree to the last bit of rounding, and FP8-grid writers are 95% identical
+(their release also fed rounding error back along the refusal direction).

@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - main
+    # The weight-edit layer (Dockerfile.edit, patches/) has its own workflow on top of this image.
+    paths:
+      - Dockerfile
+      - tonyd2wild/**
+      - .github/workflows/docker-image.yml
   workflow_dispatch:
 
 env:

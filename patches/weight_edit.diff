@@ -1,0 +1,131 @@
+diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mistral/mistral_large5/nvidia/model.py
+index ba547ab..faed70b 100644
+--- a/vllm/models/mistral/mistral_large5/nvidia/model.py
++++ b/vllm/models/mistral/mistral_large5/nvidia/model.py
+@@ -1426,4 +1426,9 @@ class MistralLarge5ForConditionalGeneration(
+         self._sync_moe_metadata_from_language_model()
+ 
+     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
+-        return super().load_weights(self._trainer_vision_mapper.apply(weights))
++        # VLLM_ML5_WEIGHT_EDIT: a published low-rank edit, applied as it loads.
++        from vllm.models.mistral.mistral_large5.nvidia import weight_edit
++
++        return super().load_weights(
++            self._trainer_vision_mapper.apply(weight_edit.apply(weights))
++        )
+diff --git a/vllm/models/mistral/mistral_large5/nvidia/weight_edit.py b/vllm/models/mistral/mistral_large5/nvidia/weight_edit.py
+new file mode 100644
+index 0000000..5d65a00
+--- /dev/null
++++ b/vllm/models/mistral/mistral_large5/nvidia/weight_edit.py
+@@ -0,0 +1,110 @@
++# SPDX-License-Identifier: Apache-2.0
++"""A published low-rank weight edit, applied to the checkpoint as it loads.
++
++Refusal-direction edits of Mistral 5 Nano (OpenUncensored's
++`abliteration_edit.safetensors`) change only the dense residual writers of
++some decoder blocks: W' = W - B diag(s) B^T W, with an orthonormal basis
++B (3072 x r) and strengths s (r) per block, stored as `B.<block>` and
++`s.<block>`. The 4-bit experts are not touched, so the stock checkpoint plus
++that small file is the edited model, without a second copy of the weights.
++
++Set VLLM_ML5_WEIGHT_EDIT to the edit file; it must sit beside the
++checkpoint's consolidated.safetensors.index.json, whose `attention.wo`
++layers number the blocks (block b is the b-th one). Unset, nothing changes.
++
++Writers that carry an MXFP8 block scale (`qscale_weight`, 1 x 32, a power of
++two) keep it, and the loader rounds the edited values to the FP8 grid as it
++does the stock ones; a block whose edited values would pass the FP8 maximum
++gets its scale doubled instead of clipped, as the edit's authors did.
++"""
++
++from __future__ import annotations
++
++import json
++import os
++import re
++from collections.abc import Iterable, Iterator
++
++import torch
++
++ENV = "VLLM_ML5_WEIGHT_EDIT"
++FP8_MAX = 448.0
++_WRITER = re.compile(
++    r"^layers\.(\d+)\.(attention\.wo|shared_experts\.w2|routed_expert_up_proj|ffn\.ffn\.w2)"
++    r"\.(weight|qscale_weight)$"
++)
++
++
++def _log(msg: str) -> None:
++    try:
++        from vllm.logger import init_logger
++
++        init_logger(__name__).info(msg)
++    except Exception:  # standalone use (tests)
++        print(msg)
++
++
++def _edit(w: torch.Tensor, b: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
++    wf = w.float()
++    b = b.to(wf.device)
++    s = s.to(wf.device)
++    return wf - b @ (s[:, None] * (b.T @ wf))
++
++
++def _edit_scaled(w, q, b, s):
++    we = _edit(w, b, s)
++    qf = q.float().to(we.device)
++    block = w.shape[1] // q.shape[1]
++    peak = we.abs().reshape(we.shape[0], q.shape[1], block).amax(-1)
++    for _ in range(8):
++        over = peak > FP8_MAX * qf
++        if not bool(over.any()):
++            break
++        qf = torch.where(over, qf * 2, qf)
++    return we.to(w.dtype), qf.to(q.dtype)
++
++
++def apply(weights: Iterable[tuple[str, torch.Tensor]]) -> Iterator[tuple[str, torch.Tensor]]:
++    path = os.environ.get(ENV, "")
++    if not path:
++        yield from weights
++        return
++    from safetensors.torch import load_file
++
++    edit = load_file(path)
++    index_path = os.path.join(os.path.dirname(path), "consolidated.safetensors.index.json")
++    with open(index_path) as f:
++        index = json.load(f)["weight_map"]
++    attn = sorted(
++        {int(k.split(".")[1]) for k in index if re.fullmatch(r"layers\.\d+\.attention\.wo\.weight", k)}
++    )
++    blocks = sorted(int(k[2:]) for k in edit if k.startswith("B."))
++    by_layer = {attn[b]: (edit[f"B.{b}"].float(), edit[f"s.{b}"].float()) for b in blocks}
++    scaled = {k[: -len(".qscale_weight")] for k in index if k.endswith(".qscale_weight")}
++    pending: dict[str, dict[str, torch.Tensor]] = {}
++    edited = doubled = 0
++    for name, t in weights:
++        m = _WRITER.match(name)
++        if not m or int(m.group(1)) not in by_layer:
++            yield name, t
++            continue
++        base, layer, kind = name.rsplit(".", 1)[0], int(m.group(1)), m.group(3)
++        if base not in scaled:
++            edited += 1
++            yield name, _edit(t, *by_layer[layer]).to(t.dtype)
++            continue
++        part = pending.setdefault(base, {})
++        part[kind] = t
++        if "weight" in part and "qscale_weight" in part:
++            w, q = _edit_scaled(part["weight"], part["qscale_weight"], *by_layer[layer])
++            doubled += int((q != part["qscale_weight"]).sum())
++            del pending[base]
++            edited += 1
++            yield base + ".weight", w
++            yield base + ".qscale_weight", q
++    if pending:
++        raise RuntimeError(f"{ENV}: a weight or its scale never arrived: {sorted(pending)}")
++    _log(
++        f"{ENV}: edited {edited} residual writers in {len(blocks)} blocks "
++        f"({blocks[0]}-{blocks[-1]}) from {path}; {doubled} FP8 block scales doubled"
++    )
